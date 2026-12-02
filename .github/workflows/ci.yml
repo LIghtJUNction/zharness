@@ -73,7 +73,9 @@ jobs:
           rustup target add wasm32-unknown-unknown
           rustc -Vv
       - name: All features, real native/Wasm plugins, examples and benchmark smoke
-        run: python scripts/check.py
+        env:
+          AUDIT_MODE: ${{ inputs.version != '' && 'registry' || 'development' }}
+        run: python scripts/check.py --audit-mode "$AUDIT_MODE"
       - name: Verify the actual package archive
         if: matrix.rust == 'stable'
         run: python scripts/release.py packages

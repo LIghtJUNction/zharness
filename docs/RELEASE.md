@@ -1,10 +1,26 @@
 # Release contract
 
-The direct pinned dependencies are zcall 0.3.0 and zplugin 0.3.0; zcall pins
-zconv 0.4.0. Default/native runtime dependencies stay within Project Z. The
-explicit wasm feature adds eight Wasmi runtime packages. The dependency audit
-checks core, default, wasm-only and all-feature graphs separately, excluding
-compiler-only procedural macro/parser packages from runtime claims.
+Development uses canonical default-branch Git dependencies on zcall, zplugin
+and zguard, with their reviewed versions and full Git SHAs bound by the
+committed Cargo.lock. Default/native runtime dependencies stay within Project Z.
+The explicit wasm feature adds eight Wasmi runtime packages. The dependency
+audit checks core, default, wasm-only and all-feature graphs separately,
+excluding compiler-only procedural macro/parser packages from runtime claims.
+
+`scripts/check.py` and `scripts/audit.py` default to development mode. Both
+Cargo.toml and Cargo.lock must match their committed Git blobs, including
+normal checkout line-ending conversion. Commit reviewed dependency updates
+before running the audit; no floating fetch or uncommitted-lock bypass is used.
+
+Release-candidate CI uses `scripts/check.py --audit-mode registry`; the candidate
+evidence step uses `scripts/audit.py --mode registry`. Registry mode requires
+exact registry pins, registry checksums, the same reviewed dependency/feature
+graphs, and a clean committed source candidate. It does not create a release
+projection or a provenance receipt. The current publisher still requires real
+Cargo VCS metadata for that candidate and verifies package/registry checksums.
+A Git development candidate therefore remains blocked from packaging and
+publication until a verified projection protocol is implemented; a successful
+development audit does not establish registry publishability.
 
 ## Select a release
 

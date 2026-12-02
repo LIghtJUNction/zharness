@@ -3,15 +3,18 @@
 Caller-buffered primitives for developer-owned AI harnesses: context windows,
 model/tool turns, hooks, output transforms and multi-agent coordination. The core
 is `no_std`, forbids handwritten unsafe Rust and directly depends on
-`zcall = "=0.4.0"`, `zplugin = "=0.3.1"` and `zguard = "=0.1.0"` with default features disabled.
-zplugin's official macro generates the native interface and introduces
-compilation-only parser dependencies. Native library loading is shared through
-`zsys = "=0.1.1"`, a transitive dependency of zplugin. The default/native runtime
-graph stays within Project Z crates; the explicit `wasm` feature adds zplugin's
-Wasmi sandbox. [The dependency audit](scripts/audit.py) checks exact Z versions,
-registry sources and a single resolved package for each name.
+zcall, zplugin and zguard with default features disabled. Development uses
+their canonical Git default branches; the committed Cargo.lock fixes the
+reviewed versions and full commit SHAs. zplugin's official macro generates
+the native interface and introduces compilation-only parser dependencies.
+Native library loading is shared through zsys, a transitive dependency of zplugin.
+The default/native runtime graph stays within Project Z crates; the explicit
+`wasm` feature adds zplugin's Wasmi sandbox. [The dependency audit](scripts/audit.py)
+checks the committed lock, exact dependency edges, feature rules and the
+compiler-only macro boundary in four configurations. Registry candidates use
+an explicit separate audit mode with exact registry pins and checksums.
 
-The protocol layer consumes zconv 0.4.0 through zcall and retains trusted native
+The protocol layer consumes zconv through zcall and retains trusted native
 and untrusted Wasm plugins with named
 operations, mixed-backend routing, explicit disabling/replacement and existing
 authorization hooks. It retains skills, typed lifecycle channels, provider-bound
