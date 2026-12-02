@@ -30,12 +30,14 @@ class AuditModeTests(unittest.TestCase):
         for argv, mode in (([], "development"), (["--audit-mode", "registry"], "registry")):
             with self.subTest(mode=mode), \
                     patch.object(check.subprocess, "run", return_value=SimpleNamespace(stdout="{}")) as run, \
+                    patch.object(check.platform, "platform", return_value="fixture-platform"), \
                     patch.object(check.Path, "mkdir"), patch.object(check.Path, "write_text") as write, \
                     patch("sys.stdout", new_callable=io.StringIO):
                 check.main(argv)
             audits = [call.args[0] for call in run.call_args_list if "scripts/audit.py" in call.args[0]]
             self.assertEqual(audits, [(check.sys.executable, "scripts/audit.py", "--mode", mode)])
             self.assertEqual(json.loads(write.call_args.args[0])["dependency_audit_mode"], mode)
+            self.assertEqual(json.loads(write.call_args.args[0])["platform"], "fixture-platform")
 
     def test_unknown_audit_mode_cannot_start_cargo(self):
         with patch.object(check.subprocess, "run") as run, \
