@@ -73,9 +73,7 @@ jobs:
           rustup target add wasm32-unknown-unknown
           rustc -Vv
       - name: All features, real native/Wasm plugins, examples and benchmark smoke
-        env:
-          AUDIT_MODE: ${{ inputs.version != '' && 'registry' || 'development' }}
-        run: python scripts/check.py --audit-mode "$AUDIT_MODE"
+        run: python scripts/check.py --audit-mode development
       - name: Verify the actual package archive
         if: matrix.rust == 'stable'
         run: python scripts/release.py packages
@@ -86,6 +84,9 @@ jobs:
           name: verification-${{ matrix.os }}-${{ matrix.rust }}-${{ github.run_attempt }}
           path: |
             target/evidence/*.json
+            target/release-packages.json
+            target/release-projection.json
+            target/release-projection.patch
             artifacts/wasm*.json
           if-no-files-found: ignore
           retention-days: 30

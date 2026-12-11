@@ -252,8 +252,9 @@ def committed_inputs(root, mode):
                 f"{name} differs from HEAD; commit the reviewed dependency inputs before auditing")
         blobs[name] = committed.decode().strip()
     if mode == "registry":
-        # The current publisher packages a clean Git candidate with real Cargo
-        # VCS metadata. No detached projection/receipt protocol exists here yet.
+        # Registry inputs must be a clean committed candidate with real Cargo
+        # VCS metadata. The publisher separately verifies projection provenance
+        # before invoking this audit inside its isolated registry checkout.
         status = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain"])
         require(not status.strip(), "registry audit requires a clean committed source candidate")
     return blobs
