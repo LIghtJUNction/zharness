@@ -1,70 +1,237 @@
-"""The dependency policy binds Git sources to the lock and rejects hidden costs."""
+"""Synthetic policy fixtures; these identities are never publication receipts."""
 
 import copy
+import hashlib
+import io
+import json
 from pathlib import Path
+import subprocess
 import unittest
-import audit
-from audit import REGISTRY, runtime_names, validate_manifest, validate_metadata
+from unittest.mock import patch
 
-DIRECT = {"zcall": "zcall", "zplugin": "zplugin", "zguard": "zguard"}
-INTERNAL = {**DIRECT, "zconv": "zconv", "zsys": "zsys", "zplugin-macros": "zplugin"}
-WASM = {"wasmi", "wasmi_core", "wasmi_ir", "wasmi_collections",
-        "wasmparser", "spin", "libm", "bitflags"}
+import audit
+
+
+def snapshot(mode="development", configuration="all"):
+    versions = {
+        "zharness": "0.6.0", "zcall": "0.4.3", "zconv": "0.5.0", "zguard": "0.1.0",
+        "zplugin": "0.3.1", "zplugin-macros": "0.3.1", "zsys": "0.1.2",
+        "proc-macro2": "1.0.107", "quote": "1.0.47", "syn": "2.0.119", "unicode-ident": "1.0.27",
+        "wasmi": "2.0.2", "wasmi_core": "2.0.2", "wasmi_ir": "2.0.2", "wasmi_collections": "2.0.2",
+        "wasmparser": "0.228.0", "spin": "0.9.9", "libm": "0.2.16", "bitflags": "2.13.2",
+    }
+    edges = {
+        "zharness": ["zcall", "zguard", "zplugin"], "zcall": ["zconv"],
+        "zconv": [], "zguard": [], "zsys": [],
+        "zplugin": ["wasmi", "zplugin-macros", "zsys"],
+        "zplugin-macros": ["proc-macro2", "quote", "syn"],
+        "proc-macro2": ["unicode-ident"], "quote": ["proc-macro2"],
+        "syn": ["proc-macro2", "quote", "unicode-ident"], "unicode-ident": [],
+        "wasmi": ["spin", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"],
+        "wasmi_core": ["libm"], "wasmi_ir": ["wasmi_core"], "wasmparser": ["bitflags"],
+        "wasmi_collections": [], "spin": [], "libm": [], "bitflags": [],
+    }
+    features = {"default": ["std"], "std": ["zplugin/std"], "wasm": ["zplugin/wasm"]}
+    manifest = {"package": {"name": "zharness", "version": "0.6.0"},
+                "dependencies": {}, "features": features}
+    for name in ("zcall", "zguard", "zplugin"):
+        dependency = {"default-features": False}
+        dependency.update({"git": audit.GIT[name]} if mode == "development"
+                          else {"version": "=" + versions[name]})
+        if name == "zplugin":
+            dependency["features"] = ["macros"]
+        manifest["dependencies"][name] = dependency
+    lock = {"version": 4, "package": []}
+    for name, version in versions.items():
+        item = {"name": name, "version": version}
+        if edges[name]:
+            item["dependencies"] = edges[name].copy()
+        if name in audit.GIT and mode == "development":
+            url = audit.GIT[name]
+            item["source"] = "git+" + url + "#" + hashlib.sha1(url.encode()).hexdigest()
+        elif name != "zharness":
+            item.update(source=audit.REGISTRY, checksum="1" * 64)
+        lock["package"].append(item)
+    return manifest, lock, metadata_for(manifest, lock, edges, mode, configuration)
+
+
+def metadata_for(manifest, lock, edges, mode, configuration):
+    root_features = {"core": [], "default": ["default", "std"],
+                     "wasm-no-std": ["wasm"], "all": ["default", "std", "wasm"]}[configuration]
+    wasm_names = {"wasmi", "wasmi_core", "wasmi_ir", "wasmi_collections",
+                  "wasmparser", "spin", "libm", "bitflags"}
+    locked = {p["name"]: p for p in lock["package"]}
+    names = set(locked) - (set() if "wasm" in root_features else wasm_names)
+    features = {
+        "zharness": root_features,
+        "zplugin": ["macros"] + (["alloc"] if {"std", "wasm"} & set(root_features) else [])
+                   + [f for f in ("std", "wasm") if f in root_features],
+        "zcall": [], "zconv": [], "zguard": [], "zsys": ["dylib"], "zplugin-macros": [],
+        "proc-macro2": ["default", "proc-macro"], "quote": ["default", "proc-macro"],
+        "syn": ["clone-impls", "default", "derive", "full", "parsing", "printing", "proc-macro"],
+        "unicode-ident": [], "bitflags": [], "libm": [],
+        "spin": ["mutex", "rwlock", "spin_mutex"],
+        "wasmi": ["libm", "portable-dispatch", "stable", "validate"],
+        "wasmi_core": ["libm"], "wasmi_ir": [], "wasmi_collections": [],
+        "wasmparser": ["features", "validate"],
+    }
+    packages, nodes = [], []
+    for name in sorted(names):
+        item = locked[name]
+        package = {"id": name, "name": name, "version": item["version"],
+                   "source": item.get("source"),
+                   "targets": [{"kind": ["proc-macro" if name == "zplugin-macros" else "lib"]}],
+                   "dependencies": []}
+        if name == "zharness":
+            package.update(manifest_path=str(audit.ROOT / "Cargo.toml"),
+                           features=copy.deepcopy(manifest["features"]))
+        if name in {"zharness", "zcall", "zconv", "zguard", "zplugin", "zplugin-macros", "zsys"}:
+            for target in edges[name]:
+                source = audit.REGISTRY
+                requirement = "^2" if target == "syn" else "^1"
+                if target in audit.GIT:
+                    source = (locked[target]["source"] if target == "zplugin-macros"
+                              else "git+" + audit.GIT[target]) if mode == "development" else audit.REGISTRY
+                    requirement = "*" if mode == "development" and target != "zplugin-macros" else "=" + locked[target]["version"]
+                elif target == "wasmi":
+                    requirement = "=" + locked[target]["version"]
+                dependency_features = (["macros"] if name == "zharness" and target == "zplugin"
+                                       else ["dylib"] if target == "zsys"
+                                       else ["stable", "validate", "portable-dispatch", "libm"] if target == "wasmi"
+                                       else ["full"] if target == "syn" else [])
+                package["dependencies"].append({
+                    "name": target, "source": source, "req": requirement,
+                    "kind": None, "target": None, "rename": None,
+                    "optional": target in ("wasmi", "zplugin-macros"),
+                    "uses_default_features": name == "zplugin-macros" or target == "zplugin-macros",
+                    "features": dependency_features,
+                })
+        packages.append(package)
+        resolved = [target for target in edges[name] if target in names]
+        nodes.append({"id": name, "features": features[name], "dependencies": resolved,
+                      "deps": [{"name": target.replace("-", "_"), "pkg": target,
+                                "dep_kinds": [{"kind": None, "target": None}]} for target in resolved]})
+    return {"packages": packages, "resolve": {"root": "zharness", "nodes": nodes},
+            "workspace_members": ["zharness"], "workspace_root": str(audit.ROOT)}
+
+
+def package(data, name):
+    return next(p for p in data["packages"] if p["name"] == name)
+
+
+def node(data, name):
+    return next(p for p in data["resolve"]["nodes"] if p["id"] == name)
+
+
+def locked(lock, name):
+    return next(p for p in lock["package"] if p["name"] == name)
 
 
 class ManifestTests(unittest.TestCase):
-    def manifest(self):
-        dependencies = {name: {"git": "https://github.com/LIghtJUNction/" + repo + ".git",
-                               "default-features": False} for name, repo in DIRECT.items()}
-        dependencies["zplugin"]["features"] = ["macros"]
-        return {"package": {"name": "zharness", "version": "0.6.0"},
-                "dependencies": dependencies, "features": {
-                    "default": ["std"], "std": ["zplugin/std"], "wasm": ["zplugin/wasm"]}}
+    def test_modes_are_explicit_and_all_feature_graphs_pass(self):
+        for mode in ("development", "registry"):
+            for configuration in ("core", "default", "wasm-no-std", "all"):
+                with self.subTest(mode=mode, configuration=configuration):
+                    manifest, lock, data = snapshot(mode, configuration)
+                    closure = audit.validate_metadata(data, manifest, lock, configuration, mode=mode)
+                    self.assertEqual("wasmi" in closure, configuration in ("wasm-no-std", "all"))
+                    self.assertNotIn("zplugin-macros", closure)
+        manifest, _, _ = snapshot("registry")
+        with self.assertRaises(ValueError):
+            audit.validate_manifest(manifest)
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            audit.validate_manifest(manifest, "auto")
 
-    def test_explicit_optional_engine_policy(self):
-        try:
-            validate_manifest(self.manifest())
-        except Exception as error:
-            self.fail("Canonical Git-only development manifest was rejected: " + repr(error))
-
-    def test_extra_runtime_or_build_dependency_fails(self):
-        for section in ("dependencies", "build-dependencies", "dev-dependencies"):
-            manifest = self.manifest()
-            manifest.setdefault(section, {})["surprise"] = "1"
-            with self.subTest(section=section), self.assertRaises(AssertionError):
-                validate_manifest(manifest)
-
-    def test_sources_and_implicit_default_features_fail(self):
-        for change in ({"path": "../zplugin"}, {"git": "https://example.invalid/plugin"},
-                       {"default-features": True}, {"optional": True}, {"version": "0.3"},
-                       {"version": "=0.3.1"}, {"version": "*"}, {"rev": "a" * 40},
-                       {"branch": "main"}, {"tag": "v0.3.1"}, {"features": ["std"]}):
-            manifest = self.manifest()
+    def test_mixed_sources_selectors_or_features_are_rejected(self):
+        changes = ({"version": "=0.3.1"}, {"path": "../zplugin"}, {"branch": "main"},
+                   {"tag": "v0.3.1"}, {"rev": "a" * 40}, {"package": "other"},
+                   {"registry": "other"}, {"optional": True}, {"default-features": True},
+                   {"features": ["macros", "std"]}, {"git": audit.GIT["zplugin"][:-4]})
+        for change in changes:
+            manifest, _, _ = snapshot()
             manifest["dependencies"]["zplugin"].update(change)
-            with self.subTest(change=change), self.assertRaises(AssertionError):
-                validate_manifest(manifest)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                audit.validate_manifest(manifest)
 
-    def test_registry_fallback_and_target_dependencies_fail(self):
-        manifest = self.manifest()
-        manifest["dependencies"]["zcall"].pop("git")
-        manifest["dependencies"]["zcall"]["version"] = "=0.4.0"
-        with self.assertRaises(AssertionError):
-            validate_manifest(manifest)
-        manifest = self.manifest()
-        manifest["target"] = {"cfg(unix)": {"dependencies": {"surprise": "1"}}}
-        with self.assertRaises(AssertionError):
-            validate_manifest(manifest)
+    def test_unreviewed_dependency_tables_are_rejected(self):
+        for section in ("dependencies", "dev-dependencies", "build-dependencies", "target", "patch", "replace"):
+            manifest, _, _ = snapshot()
+            manifest.setdefault(section, {})["surprise"] = "1"
+            with self.subTest(section=section), self.assertRaises(ValueError):
+                audit.validate_manifest(manifest)
+        manifest, _, _ = snapshot()
+        manifest["workspace"] = {"dependencies": {"zplugin": "1"}}
+        with self.assertRaises(ValueError):
+            audit.validate_manifest(manifest)
 
-    def test_wasm_must_not_imply_std_or_become_default(self):
+    def test_wasm_and_std_rules_are_not_interchangeable(self):
         for features in (["zplugin/wasm", "std"], ["zplugin/wasm", "zplugin/std"]):
-            manifest = self.manifest()
+            manifest, _, _ = snapshot()
             manifest["features"]["wasm"] = features
-            with self.assertRaises(AssertionError):
-                validate_manifest(manifest)
-        manifest = self.manifest()
+            with self.assertRaises(ValueError):
+                audit.validate_manifest(manifest)
+        manifest, _, _ = snapshot()
         manifest["features"]["default"].append("wasm")
-        with self.assertRaises(AssertionError):
-            validate_manifest(manifest)
+        with self.assertRaises(ValueError):
+            audit.validate_manifest(manifest)
+
+
+class LockTests(unittest.TestCase):
+    def test_full_sha_canonical_source_and_no_registry_disguise(self):
+        for source in ("git+" + audit.GIT["zsys"] + "#abcdef0",
+                       "git+" + audit.GIT["zsys"] + "?branch=main#" + "a" * 40,
+                       "git+https://example.invalid/zsys.git#" + "a" * 40,
+                       audit.REGISTRY, None):
+            manifest, lock, _ = snapshot()
+            locked(lock, "zsys")["source"] = source
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                audit.validate_lock(manifest, lock)
+        manifest, lock, _ = snapshot()
+        locked(lock, "zsys")["checksum"] = "1" * 64
+        with self.assertRaises(ValueError):
+            audit.validate_lock(manifest, lock)
+
+    def test_missing_extra_duplicate_or_changed_edges_are_rejected(self):
+        mutations = (
+            lambda lock: lock["package"].pop(),
+            lambda lock: lock["package"].append(copy.deepcopy(locked(lock, "zplugin"))),
+            lambda lock: lock["package"].append({"name": "surprise", "version": "1.0.0"}),
+            lambda lock: locked(lock, "zplugin")["dependencies"].append("syn"),
+            lambda lock: locked(lock, "zcall")["dependencies"].clear(),
+        )
+        for mutation in mutations:
+            manifest, lock, _ = snapshot()
+            mutation(lock)
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                audit.validate_lock(manifest, lock)
+
+    def test_root_and_plugin_macro_identities_are_bound(self):
+        for name, field, value in (("zharness", "source", audit.REGISTRY),
+                                  ("zharness", "version", "9.0.0"),
+                                  ("zplugin-macros", "version", "0.3.0"),
+                                  ("zplugin-macros", "source", "git+" + audit.GIT["zplugin"] + "#" + "a" * 40)):
+            manifest, lock, _ = snapshot()
+            locked(lock, name)[field] = value
+            with self.subTest(name=name, field=field), self.assertRaises(ValueError):
+                audit.validate_lock(manifest, lock)
+
+    def test_registry_pins_sources_and_checksums_are_mandatory(self):
+        for change in ({"checksum": "bad"}, {"source": "git+" + audit.GIT["zsys"] + "#" + "a" * 40}):
+            manifest, lock, _ = snapshot("registry")
+            locked(lock, "zsys").update(change)
+            with self.assertRaises(ValueError):
+                audit.validate_lock(manifest, lock, "registry")
+        manifest, lock, _ = snapshot("registry")
+        manifest["dependencies"]["zcall"]["version"] = "=0.4.0"
+        with self.assertRaises(ValueError):
+            audit.validate_lock(manifest, lock, "registry")
+
+    def test_versions_follow_the_reviewed_lock_instead_of_old_constants(self):
+        manifest, lock, data = snapshot()
+        for name, version in (("zcall", "0.4.4"), ("zconv", "0.5.1"), ("zsys", "0.1.3")):
+            locked(lock, name)["version"] = version
+            package(data, name)["version"] = version
+        audit.validate_metadata(data, manifest, lock, "all")
 
 
 class ClosureTests(unittest.TestCase):
@@ -83,146 +250,116 @@ class ClosureTests(unittest.TestCase):
                         {"id": "normal", "deps": []},
                         {"id": "macro", "deps": [dependency("parser")]},
                         {"id": "parser", "deps": []}, {"id": "build", "deps": []}]}}
-        self.assertEqual(runtime_names(metadata), {"root", "normal"})
+        self.assertEqual(audit.runtime_names(metadata), {"root", "normal"})
         changed = copy.deepcopy(metadata)
         changed["resolve"]["nodes"][0]["deps"].append(dependency("parser"))
-        self.assertEqual(runtime_names(changed), {"root", "normal", "parser"})
+        self.assertEqual(audit.runtime_names(changed), {"root", "normal", "parser"})
 
 
-class ExactClosureTests(unittest.TestCase):
-    def snapshot(self, wasm=False):
-        manifest = ManifestTests().manifest()
-        versions = {"zharness": "0.6.0", "zguard": "0.1.0", "zcall": "0.4.0", "zconv": "0.4.0",
-                    "zplugin": "0.3.1", "zsys": "0.1.1", "zplugin-macros": "0.3.1",
-                    "syn": "2.0.0", "quote": "1.0.0", "proc-macro2": "1.0.0",
-                    "unicode-ident": "1.0.0", **{name: "2.0.0" for name in WASM}}
-        graph = {"zharness": ["zcall", "zplugin", "zguard"], "zcall": ["zconv"],
-                 "zplugin": ["zsys", "zplugin-macros"] + (["wasmi"] if wasm else []),
-                 "zplugin-macros": ["syn", "quote", "proc-macro2", "unicode-ident"],
-                 "wasmi": sorted(WASM - {"wasmi"})}
-        lock = {"version": 4, "package": []}
-        for name, version in versions.items():
-            entry = {"name": name, "version": version}
-            if name in INTERNAL:
-                entry["source"] = "git+https://github.com/LIghtJUNction/" + INTERNAL[name] + ".git#" + "a" * 40
-            elif name != "zharness":
-                entry.update(source=REGISTRY, checksum="b" * 64)
-            lock["package"].append(entry)
-        packages = [{"id": name, "name": name, "version": entry["version"],
-                     "source": entry.get("source"),
-                     "manifest_path": str(audit.ROOT / "Cargo.toml") if name == "zharness" else "/dependency/" + name,
-                     "targets": [{"kind": ["proc-macro" if name == "zplugin-macros" else "lib"]}]}
-                    for entry in lock["package"] if (name := entry["name"]) not in WASM or wasm]
-        packages[0]["dependencies"] = [
-            {"name": name, "req": "*", "uses_default_features": False,
-             "source": "git+https://github.com/LIghtJUNction/" + repo + ".git",
-             "features": ["macros"] if name == "zplugin" else [],
-             "kind": None, "target": None, "rename": None, "optional": False}
-            for name, repo in DIRECT.items()]
-        nodes = [{"id": p["id"], "deps": [{"pkg": dep, "dep_kinds": [{"kind": None}]}
-                                         for dep in graph.get(p["name"], [])]} for p in packages]
-        metadata = {"packages": packages, "workspace_root": str(audit.ROOT),
-                    "resolve": {"root": "zharness", "nodes": nodes}}
-        return manifest, metadata, lock
+class MetadataTests(unittest.TestCase):
+    def test_resolved_version_and_source_must_match_lock(self):
+        for name in ("zcall", "zconv", "zsys", "zplugin-macros", "wasmi"):
+            for key, value in (("version", "99.0.0"), ("source", None)):
+                manifest, lock, data = snapshot()
+                package(data, name)[key] = value
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    audit.validate_metadata(data, manifest, lock, "all")
 
-    def test_shared_system_library_is_in_the_exact_runtime_closure(self):
-        manifest, metadata, lock = self.snapshot()
-        self.assertEqual(validate_metadata(metadata, manifest, False, lock),
-                         ["zcall", "zconv", "zguard", "zharness", "zplugin", "zsys"])
+    def test_metadata_must_describe_this_root_and_unique_packages(self):
+        mutations = (
+            lambda d: d.update(workspace_root=str(audit.ROOT / "elsewhere")),
+            lambda d: package(d, "zharness").update(manifest_path=str(audit.ROOT / "elsewhere/Cargo.toml")),
+            lambda d: d["resolve"].update(root="zcall"),
+            lambda d: d["packages"].append(copy.deepcopy(package(d, "zplugin"))),
+            lambda d: d["resolve"]["nodes"].append(copy.deepcopy(node(d, "zcall"))),
+        )
+        for mutation in mutations:
+            manifest, lock, data = snapshot()
+            mutation(data)
+            with self.assertRaises(ValueError):
+                audit.validate_metadata(data, manifest, lock, "all")
 
-    def test_optional_wasm_closure_keeps_registry_dependencies(self):
-        manifest, metadata, lock = self.snapshot(wasm=True)
-        result = validate_metadata(metadata, manifest, True, lock)
-        self.assertTrue(WASM.issubset(result))
-        self.assertNotIn("syn", result)
+    def test_proc_macro_boundary_cannot_become_runtime(self):
+        manifest, lock, data = snapshot()
+        self.assertNotIn("syn", audit.runtime_names(data))
+        package(data, "zplugin-macros")["targets"] = [{"kind": ["lib"]}]
+        self.assertIn("syn", audit.runtime_names(data))
+        with self.assertRaisesRegex(ValueError, "runtime closure"):
+            audit.validate_metadata(data, manifest, lock, "all")
+        manifest, lock, data = snapshot()
+        node(data, "zharness")["deps"].append(
+            {"name": "syn", "pkg": "syn", "dep_kinds": [{"kind": None, "target": None}]})
+        node(data, "zharness")["dependencies"].append("syn")
+        with self.assertRaises(ValueError):
+            audit.validate_metadata(data, manifest, lock, "all")
 
-    def test_versions_are_bound_to_lock_not_obsolete_hardcoded_pins(self):
-        manifest, metadata, lock = self.snapshot()
-        for collection in (metadata["packages"], lock["package"]):
-            next(p for p in collection if p["name"] == "zsys")["version"] = "0.2.0"
-        validate_metadata(metadata, manifest, False, lock)
+    def test_unreviewed_declaration_kinds_defaults_and_sources_are_rejected(self):
+        changes = ({"kind": "build"}, {"target": "cfg(unix)"}, {"rename": "alias"},
+                   {"optional": True}, {"uses_default_features": True}, {"features": ["std"]},
+                   {"source": "git+" + audit.GIT["zcall"] + "?branch=main"}, {"req": "=0.4.3"})
+        for change in changes:
+            manifest, lock, data = snapshot()
+            dep = next(d for d in package(data, "zharness")["dependencies"] if d["name"] == "zcall")
+            dep.update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                audit.validate_metadata(data, manifest, lock, "all")
 
-    def test_old_plugin_macro_or_system_versions_are_rejected(self):
-        for name, version in [("zplugin", "0.3.0"), ("zplugin-macros", "0.3.0"),
-                              ("zsys", "0.1.0")]:
-            manifest, metadata, lock = self.snapshot()
-            next(p for p in metadata["packages"] if p["name"] == name)["version"] = version
-            with self.subTest(name=name), self.assertRaises(AssertionError):
-                validate_metadata(metadata, manifest, False, lock)
+    def test_resolved_features_edges_and_compiler_kinds_remain_explicit(self):
+        for target, feature in (("zcall", "server"), ("zplugin", "std"),
+                                ("zsys", "std"), ("wasmi", "std")):
+            manifest, lock, data = snapshot(configuration="wasm-no-std")
+            node(data, target)["features"].append(feature)
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                audit.validate_metadata(data, manifest, lock, "wasm-no-std")
+        manifest, lock, data = snapshot()
+        node(data, "zplugin")["deps"][0]["dep_kinds"] = [{"kind": "build", "target": None}]
+        with self.assertRaises(ValueError):
+            audit.validate_metadata(data, manifest, lock, "all")
 
-    def test_duplicate_plugin_versions_are_rejected(self):
-        manifest, metadata, lock = self.snapshot()
-        duplicate = copy.deepcopy(next(p for p in metadata["packages"] if p["name"] == "zplugin"))
-        duplicate.update(id="old-plugin", version="0.3.0")
-        metadata["packages"].insert(0, duplicate)
-        metadata["resolve"]["nodes"].append({"id": "old-plugin", "deps": []})
-        with self.assertRaisesRegex(AssertionError, "duplicate"):
-            validate_metadata(metadata, manifest, False, lock)
 
-    def test_metadata_source_replacement_or_commit_drift_is_rejected(self):
-        for source in (None, REGISTRY, "git+https://example.invalid/zsys.git#" + "a" * 40,
-                       "git+https://github.com/LIghtJUNction/zsys.git#" + "c" * 40):
-            manifest, metadata, lock = self.snapshot()
-            next(p for p in metadata["packages"] if p["name"] == "zsys")["source"] = source
-            with self.subTest(source=source), self.assertRaises(AssertionError):
-                validate_metadata(metadata, manifest, False, lock)
+class CommittedInputTests(unittest.TestCase):
+    def test_checkout_eol_conversion_uses_git_blob_identity(self):
+        with patch.object(audit.subprocess, "check_output", return_value=b"a" * 40 + b"\n") as command:
+            blobs = audit.committed_inputs(audit.ROOT, "development")
+        self.assertEqual(set(blobs), {"Cargo.toml", "Cargo.lock"})
+        calls = [call.args[0] for call in command.call_args_list]
+        self.assertIn(["git", "-C", str(audit.ROOT), "hash-object",
+                       "--path=Cargo.lock", str(audit.ROOT / "Cargo.lock")], calls)
 
-    def test_missing_ambiguous_and_noncanonical_locked_sources_fail(self):
-        for fault in ("missing", "duplicate", "registry", "foreign", "unlocked", "extra"):
-            manifest, metadata, lock = self.snapshot()
-            entry = next(p for p in lock["package"] if p["name"] == "zcall")
-            if fault == "missing":
-                lock["package"].remove(entry)
-            elif fault == "duplicate":
-                lock["package"].append(copy.deepcopy(entry))
-            elif fault == "registry":
-                entry["source"] = REGISTRY
-            elif fault == "foreign":
-                entry["source"] = "git+https://example.invalid/zcall.git#" + "a" * 40
-            elif fault == "unlocked":
-                entry["source"] = "git+https://github.com/LIghtJUNction/zcall.git"
-            else:
-                lock["package"].append({"name": "surprise", "version": "1.0.0"})
-            with self.subTest(fault=fault), self.assertRaises(AssertionError):
-                validate_metadata(metadata, manifest, False, lock)
+    def test_uncommitted_lock_and_missing_git_are_rejected(self):
+        with patch.object(audit.subprocess, "check_output",
+                          side_effect=[b"a\n", b"a\n", b"old\n", b"new\n"]):
+            with self.assertRaisesRegex(ValueError, "Cargo.lock differs from HEAD"):
+                audit.committed_inputs(audit.ROOT, "development")
+        with patch.object(audit.subprocess, "check_output",
+                          side_effect=subprocess.CalledProcessError(128, ["git"])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                audit.committed_inputs(audit.ROOT, "development")
 
-    def test_plugin_and_macro_must_share_lock_source_and_version(self):
-        for field, value in (("source", "git+https://github.com/LIghtJUNction/zplugin.git#" + "c" * 40),
-                             ("version", "0.3.2")):
-            manifest, metadata, lock = self.snapshot()
-            next(p for p in lock["package"] if p["name"] == "zplugin-macros")[field] = value
-            next(p for p in metadata["packages"] if p["name"] == "zplugin-macros")[field] = value
-            with self.subTest(field=field), self.assertRaises(AssertionError):
-                validate_metadata(metadata, manifest, False, lock)
+    def test_registry_candidate_must_be_clean_not_an_unproven_stage(self):
+        with patch.object(audit.subprocess, "check_output",
+                          side_effect=[b"a\n"] * 4 + [b" M src/lib.rs\n"]):
+            with self.assertRaisesRegex(ValueError, "clean committed"):
+                audit.committed_inputs(audit.ROOT, "registry")
 
-    def test_declared_dependency_metadata_cannot_change_sources_or_features(self):
-        for change in ({"req": "=0.4.0"}, {"source": REGISTRY}, {"uses_default_features": True},
-                       {"kind": "dev"}, {"optional": True}, {"path": "/tmp/zcall"},
-                       {"features": ["std"]}, {"target": "cfg(unix)"}, {"rename": "alias"}):
-            manifest, metadata, lock = self.snapshot()
-            next(d for d in metadata["packages"][0]["dependencies"] if d["name"] == "zcall").update(change)
-            with self.subTest(change=change), self.assertRaises(AssertionError):
-                validate_metadata(metadata, manifest, False, lock)
-
-    def test_external_registry_checksum_and_source_are_required(self):
-        for change in ({"source": None}, {"source": "git+https://example.invalid/syn#" + "a" * 40},
-                       {"checksum": ""}, {"checksum": "not-a-checksum"}):
-            manifest, metadata, lock = self.snapshot()
-            next(p for p in lock["package"] if p["name"] == "syn").update(change)
-            with self.subTest(change=change), self.assertRaises(AssertionError):
-                validate_metadata(metadata, manifest, False, lock)
-
-    def test_root_identity_cannot_be_redirected(self):
-        for change in ("workspace", "manifest", "root"):
-            manifest, metadata, lock = self.snapshot()
-            if change == "workspace":
-                metadata["workspace_root"] = str(audit.ROOT / "foreign")
-            elif change == "manifest":
-                metadata["packages"][0]["manifest_path"] = str(audit.ROOT / "foreign" / "Cargo.toml")
-            else:
-                metadata["resolve"]["root"] = "zcall"
-            with self.subTest(change=change), self.assertRaises(AssertionError):
-                validate_metadata(metadata, manifest, False, lock)
+    def test_cli_keeps_locked_metadata_and_reports_its_mode(self):
+        for mode in ("development", "registry"):
+            manifest, lock, _ = snapshot(mode)
+            responses = [json.dumps(snapshot(mode, name)[2]) for name in
+                         ("core", "default", "wasm-no-std", "all")]
+            with patch.object(audit.tomllib, "loads", side_effect=[manifest, lock]), \
+                    patch.object(Path, "read_text", return_value="fixture"), \
+                    patch.object(Path, "exists", return_value=False), \
+                    patch.object(Path, "glob", return_value=[]), \
+                    patch.object(audit, "committed_inputs", return_value={"Cargo.toml": "manifest", "Cargo.lock": "lock"}) as committed, \
+                    patch.object(audit.subprocess, "check_output", side_effect=responses) as cargo, \
+                    patch("sys.stdout", new_callable=io.StringIO) as output:
+                audit.main(["--mode", mode])
+            committed.assert_called_once_with(audit.ROOT, mode)
+            self.assertEqual(json.loads(output.getvalue())["mode"], mode)
+            self.assertEqual(cargo.call_count, 4)
+            for call in cargo.call_args_list:
+                self.assertEqual(call.args[0][:5], ["cargo", "metadata", "--locked", "--format-version", "1"])
 
 
 if __name__ == "__main__":

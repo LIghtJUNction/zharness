@@ -10,6 +10,12 @@ The dependency audit checks core, default, wasm-only and all-feature graphs
 separately, excluding compiler-only procedural macro/parser packages from
 runtime claims.
 
+`scripts/check.py` and `scripts/audit.py` default to development mode. Audits
+require Cargo.toml and Cargo.lock to match their committed Git blobs, including
+normal checkout line-ending conversion. Release-candidate checks continue to
+audit the Git-only developer candidate; registry packaging is independently
+verified in the isolated projection described below.
+
 ## External Cargo packages
 
 The release script reads the clean developer commit and committed Cargo.lock.

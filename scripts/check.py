@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run feature, contract and tool checks without publishing or external services."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,10 @@ def feature_args(features):
     return ["--no-default-features", *(["--features", ",".join(features)] if features else [])]
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audit-mode", choices=("development", "registry"), default="development")
+    args = parser.parse_args(argv)
     started = time.monotonic()
     env = dict(os.environ, ZHARNESS_BENCH_SMOKE="1", RUSTDOCFLAGS="-D warnings", PYTHONUTF8="1")
 
@@ -38,7 +42,7 @@ def main():
         run("cargo", "check", "--locked", *feature_args(features))
     run("cargo", "run", "--locked", "--no-default-features", "--example", "skills")
     run(sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py", "-v")
-    run(sys.executable, "scripts/audit.py")
+    run(sys.executable, "scripts/audit.py", "--mode", args.audit_mode)
     run(sys.executable, "scripts/examples.py")
     # Real Wasm plugins are also exercised by integration tests; this runner
     # verifies the independent example build and explicit mixed-backend host.
@@ -47,6 +51,7 @@ def main():
     target = ROOT / "target/evidence"
     target.mkdir(parents=True, exist_ok=True)
     record = {"result": "pass", "rustc": rustc, "platform": platform.platform(),
+              "dependency_audit_mode": args.audit_mode,
               "source_commit": run("git", "rev-parse", "HEAD", capture=True),
               "feature_configurations": len(FEATURES), "real_native_plugins": True,
               "real_wasm_plugins": True, "wasm_benchmark_smoke": smoke,
