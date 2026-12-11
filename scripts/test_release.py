@@ -397,6 +397,9 @@ class PackageRecoveryTests(unittest.TestCase):
         if args[0] == "cargo":
             self.assertEqual(kwargs.get("cwd"), self.root.resolve() / "target/registry-stage")
             self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], str(self.root.resolve() / "target"))
+        if args == (release.sys.executable, "scripts/audit.py", "--mode", "registry"):
+            self.assertEqual(kwargs["cwd"], self.root.resolve() / "target/registry-stage")
+            return None
         if args == ("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"):
             return json.dumps({"target_directory": str(self.target)})
         if args == ("cargo", "package", "--locked", "-p", "zharness", "--all-features"):

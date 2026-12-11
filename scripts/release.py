@@ -385,6 +385,7 @@ def packages(version):
     root = Path.cwd().resolve()
     registry_stage.prepare(root, api, index_version)
     context = {"cwd": root / registry_stage.STAGE, "env": registry_stage.environment(root)}
+    run(sys.executable, "scripts/audit.py", "--mode", "registry", capture=False, **context)
     run("cargo", "package", "--locked", "-p", PACKAGES[0], "--all-features", capture=False, **context)
     data = package_hashes(version)
     Path("target/release-packages.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

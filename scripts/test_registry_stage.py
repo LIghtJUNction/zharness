@@ -135,6 +135,10 @@ class RegistryStageTests(unittest.TestCase):
         return path
 
     def mocked_run(self, *args, **kwargs):
+        if args == (release.sys.executable, "scripts/audit.py", "--mode", "registry"):
+            self.assertEqual(Path(kwargs["cwd"]).resolve(), self.root / "target/registry-stage")
+            self.commands.append((args, kwargs))
+            return None
         if args[0] != "cargo":
             return self.real_run(*args, **kwargs)
         self.commands.append((args, kwargs))
@@ -174,7 +178,7 @@ class RegistryStageTests(unittest.TestCase):
                                   cwd=self.root / "target/registry-stage"), self.developer)
         self.assertEqual(self.git("remote", cwd=self.root / "target/registry-stage"), "")
         self.assertFalse(proof["stage_refs_published"])
-        self.assertEqual([c[0][1] for c in self.commands], ["package", "metadata", "publish", "metadata"])
+        self.assertEqual([c[0][1] for c in self.commands], ["scripts/audit.py", "package", "metadata", "publish", "metadata"])
 
     def test_git_only_preflight_uses_all_six_committed_tuples(self):
         with patch.object(release, "api", side_effect=self.api), \
