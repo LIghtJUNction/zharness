@@ -30,6 +30,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup target add wasm32-unknown-unknown
       - name: Capture source, environment and full component benchmarks
+        id: capture
         run: |
           mkdir -p "$RUNNER_TEMP/zharness-evidence"
           {
@@ -65,7 +66,9 @@ jobs:
           cargo test --locked --release --all-targets --all-features
           python scripts/audit.py --mode registry
           python scripts/release.py packages --version "$VERSION"
+      # Preserve measured evidence even when the later release gate fails.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
         with:
           name: zharness-evidence-${{ github.sha }}
           path: ${{ runner.temp }}/zharness-evidence/
