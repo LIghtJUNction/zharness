@@ -76,9 +76,14 @@ jobs:
         env:
           AUDIT_MODE: ${{ inputs.version != '' && 'registry' || 'development' }}
         run: python scripts/check.py --audit-mode "$AUDIT_MODE"
-      - name: Verify the actual package archive
-        if: matrix.rust == 'stable'
-        run: python scripts/release.py packages
+      - name: Verify development package contents
+        if: matrix.rust == 'stable' && inputs.version == ''
+        run: cargo package --locked -p zharness --all-features --list
+      - name: Verify the actual release candidate package archive
+        if: matrix.rust == 'stable' && inputs.version != ''
+        run: python scripts/release.py packages --version "$RELEASE_VERSION"
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
       - name: Preserve actual platform verification
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
