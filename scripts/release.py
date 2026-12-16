@@ -324,7 +324,10 @@ def package_directory():
     target = Path(metadata["target_directory"])
     require(target.is_absolute() and target.resolve() == target and target.is_relative_to(root),
             "package target must be an owned directory within the developer checkout")
-    return target / "package"
+    directory = target / "package"
+    require(not directory.is_symlink() and directory.resolve().is_relative_to(root),
+            "package directory must be an owned directory within the developer checkout")
+    return directory
 
 
 def package_hashes(version, *, recover_missing=False):
@@ -386,9 +389,11 @@ def packages(version):
     registry_stage.prepare(root, api, index_version)
     context = {"cwd": root / registry_stage.STAGE, "env": registry_stage.environment(root)}
     run(sys.executable, "scripts/audit.py", "--mode", "registry", capture=False, **context)
+    package_directory()
     run("cargo", "package", "--locked", "-p", PACKAGES[0], "--all-features", capture=False, **context)
     data = package_hashes(version)
     Path("target/release-packages.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    package_directory()
     run("cargo", "publish", "--locked", "--dry-run", "-p", PACKAGES[0], "--all-features", capture=False, **context)
     require(data == package_hashes(version), "dry-run changed validated package bytes")
 

@@ -449,6 +449,24 @@ class PackageRecoveryTests(unittest.TestCase):
         self.assertEqual(json.loads(Path("target/release-packages.json").read_text()), expected)
         self.assertFalse(Path("target/package").exists())
 
+    def test_packages_reject_symlink_before_cargo_writes(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        self.target.mkdir()
+        directory = self.target / "package"
+        for destination in (Path(outside.name), self.root, Path(outside.name) / "missing"):
+            with self.subTest(destination=destination):
+                directory.symlink_to(destination, target_is_directory=True)
+                try:
+                    self.run.reset_mock()
+                    with self.assertRaisesRegex(ValueError, "package directory must be an owned directory"):
+                        release.packages(self.version)
+                    self.assertFalse(any(call.args[:2] in (("cargo", "package"), ("cargo", "publish"))
+                                         for call in self.run.call_args_list))
+                    self.assertEqual(list(Path(outside.name).iterdir()), [])
+                finally:
+                    directory.unlink()
+
     def test_finish_rebuilds_only_when_the_verified_archive_is_missing(self):
         for present in (True, False):
             with self.subTest(present=present):
