@@ -244,10 +244,11 @@ def _git(root, *args, strip=True, input=None, env=None):
     return text.strip() if strip else text
 
 
-def _committed(root):
+def _committed(root, commit=None):
     require(Path(_git(root, "rev-parse", "--show-toplevel")).resolve() == root, "expected the repository root")
     require(not _git(root, "status", "--porcelain"), "registry projection requires a clean developer checkout")
-    developer = _git(root, "rev-parse", "HEAD")
+    developer = _git(root, "rev-parse", "HEAD") if commit is None else _git(
+        root, "rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}")
     paths = _git(root, "ls-tree", "-r", "--name-only", developer).splitlines()
     manifests = {p: _git(root, "show", f"{developer}:{p}", strip=False)
                  for p in paths if p == "Cargo.toml" or p.endswith("/Cargo.toml")}

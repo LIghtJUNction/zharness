@@ -158,6 +158,39 @@ checksum = "preserved-plugin"
         self.assertFalse(emit.call_args.kwargs["resume"])
         preflight.assert_called_once_with("0.2.0", False)
 
+    def test_resume_preflight_uses_tag_manifest_and_lock_not_newer_head(self):
+        self.git("tag", "-a", "v0.1.0", "-m",
+                 f"{release.TAG_MARKER}\n\nVersion: 0.1.0\nRelease-Commit: {self.source}")
+        self.git("push", "-q", "origin", "refs/tags/v0.1.0")
+        for name in ("Cargo.toml", "Cargo.lock"):
+            path = Path(name)
+            path.write_text(path.read_text().replace("0.2.0", "9.9.9"))
+        self.git("add", "Cargo.toml", "Cargo.lock")
+        self.git("commit", "-qm", "advance dependency on main")
+        head = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "HEAD:main")
+        available = {"crates/zcall/0.2.0", "crates/zplugin/0.3.0"}
+
+        def registry(path):
+            return {"version": {"yanked": False}} if path in available else None
+
+        with patch.object(release, "api", side_effect=registry) as api, \
+                patch.object(release, "emit") as emit:
+            release.plan({"bump": "custom", "version": "0.1.0", "dry_run": True})
+        self.assertEqual({call.args[0] for call in api.call_args_list},
+                         available | {"crates/zharness"})
+        self.assertTrue(emit.call_args.kwargs["resume"])
+        self.assertEqual(emit.call_args.kwargs["candidate"], self.source)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("rev-parse", "v0.1.0^{commit}"), self.source)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/main").split()[0], head)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        commit, manifests, lock = release.registry_stage._committed(Path.cwd().resolve(), self.source)
+        self.assertEqual(commit, self.source)
+        self.assertIn('version = "=0.2.0"', manifests["Cargo.toml"])
+        self.assertIn('version = "0.2.0"', lock)
+        self.assertNotIn("9.9.9", lock)
+
     def test_higher_or_equivalent_version_tag_blocks_new_release_planning(self):
         for tag in ("v0.3.0", "v0.2.0+existing"):
             with self.subTest(tag=tag):

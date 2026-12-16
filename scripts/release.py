@@ -196,7 +196,7 @@ def api(path):
         raise ValueError(f"crates.io returned HTTP {error.code} for {path}") from error
 
 
-def registry_preflight(version, resume=False):
+def registry_preflight(version, resume=False, *, commit=None):
     for name in PACKAGES:
         data = api("crates/" + name)
         if data is None:
@@ -214,7 +214,8 @@ def registry_preflight(version, resume=False):
     # Resolve only the committed Git tuples. Registry projection is for the
     # external package; the developer manifest/lock and refs are never changed.
     root = Path.cwd().resolve()
-    _, manifests, lock = registry_stage._committed(root)
+    _, manifests, lock = (registry_stage._committed(root) if commit is None
+                          else registry_stage._committed(root, commit))
     records = []
     for package in registry_stage.locked_git_packages(lock):
         name, pinned = package["name"], package["version"]
@@ -294,7 +295,11 @@ def plan(settings):
         require(all(semver(version) > semver(previous[1:]) for previous in previous_tags),
                 "new release version must exceed existing version tags; use the exact tag to resume")
         commit = candidate(version, source)
-    registry_preflight(version, resume)
+    if resume:
+        # Preflight the immutable tag, not the possibly newer developer HEAD.
+        registry_preflight(version, resume, commit=commit)
+    else:
+        registry_preflight(version, resume)
     emit(version=version, tag=tag, source=source, candidate=commit,
          resume=resume, dry_run=settings["dry_run"])
 
