@@ -13,7 +13,7 @@ concurrency:
 jobs:
   evidence:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       ZHARNESS_BENCH_SMOKE: '1'
       RUSTUP_TOOLCHAIN: stable
@@ -57,15 +57,36 @@ jobs:
           python scripts/examples.py
           python scripts/wasm.py
           python -m unittest discover -s scripts -p 'test_*.py' -v
-      - id: candidate
-        run: python scripts/release.py plan --bump patch --dry-run true
-      - name: Validate the next candidate without publishing
-        env:
-          VERSION: ${{ steps.candidate.outputs.version }}
+      - name: Prepare immutable candidate
+        id: candidate
         run: |
-          cargo test --locked --release --all-targets --all-features
-          python scripts/audit.py --mode registry
-          python scripts/release.py packages --version "$VERSION"
+          python - <<'PYTHON'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          import release
+          source = release.git("rev-parse", "HEAD")
+          version = release.next_version(release.root_version(), "patch")
+          release.require(not release.tag_exists("v" + version), "candidate tag already exists")
+          release.require(all(release.semver(version) > release.semver(tag[1:])
+                              for tag in release.git("tag", "--list", "v*").splitlines()),
+                          "candidate version must exceed existing tags")
+          commit = release.candidate(version, source)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("commit=" + commit + "\n")
+          PYTHON
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: LIghtJUNction/project-z
+          ref: 8df81739982dd60c760d0d47c4f7b02df0e1db74
+          path: project-z-tools
+          persist-credentials: false
+      - name: Validate the projected candidate without publishing
+        env:
+          CANDIDATE: ${{ steps.candidate.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mv project-z-tools "$RUNNER_TEMP/project-z-tools"
+          python scripts/registry_evidence.py --tools "$RUNNER_TEMP/project-z-tools" --output "$RUNNER_TEMP/registry-candidate" --commit "$CANDIDATE" | tee "$RUNNER_TEMP/zharness-evidence/registry-candidate.txt"
       # Preserve measured evidence even when the later release gate fails.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
