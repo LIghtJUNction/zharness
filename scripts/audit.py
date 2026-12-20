@@ -115,6 +115,11 @@ def validate_lock(manifest, lock, mode="development"):
             require(item.get("source") == REGISTRY and isinstance(item.get("checksum"), str)
                     and re.fullmatch(r"[0-9a-f]{64}", item.get("checksum", "")) is not None,
                     f"{name}: registry source and checksum are required")
+    # Wasmi internal IR/executor symbols are generated together; mixing patch
+    # versions has produced uncompilable release graphs despite semver resolution.
+    require(len({packages[name]["version"] for name in
+                 ("wasmi", "wasmi_core", "wasmi_ir", "wasmi_collections")}) == 1,
+            "wasmi interpreter family must use one matching version")
     require(packages["zplugin"]["version"] == packages["zplugin-macros"]["version"],
             "plugin and macro versions must match")
     if mode == "development":

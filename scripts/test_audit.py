@@ -128,6 +128,13 @@ def locked(lock, name):
 
 
 class ManifestTests(unittest.TestCase):
+    def test_rejects_incompatible_wasmi_family_patch_versions(self):
+        for mode in ("development", "registry"):
+            manifest, lock, _ = snapshot(mode)
+            locked(lock, "wasmi_ir")["version"] = "2.0.6"
+            with self.assertRaisesRegex(ValueError, "wasmi interpreter family"):
+                audit.validate_lock(manifest, lock, mode)
+
     def test_modes_are_explicit_and_all_feature_graphs_pass(self):
         for mode in ("development", "registry"):
             for configuration in ("core", "default", "wasm-no-std", "all"):
