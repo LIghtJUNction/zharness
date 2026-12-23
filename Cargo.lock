@@ -57,9 +57,9 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "wasmi"
-version = "2.0.2"
+version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8762bb61dfbcfdbe0ab1a783a73d26d5149809cf7d882c9c9b76b7c0fb9417de"
+checksum = "36dcb6cbd722c1575daf8c3063dd7ba1883fcd35b51fcbd377ae4f3371ac4dba"
 dependencies = [
  "spin",
  "wasmi_collections",
@@ -70,24 +70,24 @@ dependencies = [
 
 [[package]]
 name = "wasmi_collections"
-version = "2.0.2"
+version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e053dad75ea3b41b5a6973af3e923bd7c608e9d3b7415a7cf0018c280c16b3"
+checksum = "b62dc4c1a17f3294aa2b23ac39979e3b38f3ee6afe5673eea76b76902d11103b"
 
 [[package]]
 name = "wasmi_core"
-version = "2.0.2"
+version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1709ad297d9dc05a4b109148e1c0908691b1553b1473f6b08f4f5b969c3c81fe"
+checksum = "c19f6f7fcf32b9e12cebc8fec606fefac71af3d386bae1472e35d620b5471754"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "wasmi_ir"
-version = "2.0.2"
+version = "2.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "746ed3ae294cf571d06020c9b8f4a3cb2be1ef228f8556279cc354cf6cf01df4"
+checksum = "14f9c115dfd2397700880a64d14161db3a4da0a11059fac39c6a7935eb8f6b36"
 dependencies = [
  "wasmi_core",
 ]
@@ -103,8 +103,8 @@ dependencies = [
 
 [[package]]
 name = "zcall"
-version = "0.4.3"
-source = "git+https://github.com/LIghtJUNction/zcall.git#0ea83fb1d4f1189e5396f08baea3dcbd173de4b5"
+version = "0.4.4"
+source = "git+https://github.com/LIghtJUNction/zcall.git#2dd17687e21956614e103e8e1d9f773a8d9b573d"
 dependencies = [
  "zconv",
 ]
@@ -112,12 +112,12 @@ dependencies = [
 [[package]]
 name = "zconv"
 version = "0.5.0"
-source = "git+https://github.com/LIghtJUNction/zconv.git#601df6b3e7a2005b91956ae7b0ef7f6adef0c450"
+source = "git+https://github.com/LIghtJUNction/zconv.git#16fbf9fd0fa255c632b5114f006008aa5df91af9"
 
 [[package]]
 name = "zguard"
 version = "0.1.0"
-source = "git+https://github.com/LIghtJUNction/zguard.git#6772b932a65e18f64e13591dee6edb2f6b099406"
+source = "git+https://github.com/LIghtJUNction/zguard.git#6dc4b7744142a6a880a8b14f9f9aabc136ccb520"
 
 [[package]]
 name = "zharness"
@@ -130,8 +130,8 @@ dependencies = [
 
 [[package]]
 name = "zplugin"
-version = "0.3.1"
-source = "git+https://github.com/LIghtJUNction/zplugin.git#d05767d64eb55a769aa412147b04208f9042b035"
+version = "0.3.2"
+source = "git+https://github.com/LIghtJUNction/zplugin.git#0292ecb451e25d3069d0c16476eb98e0542a3f04"
 dependencies = [
  "wasmi",
  "zplugin-macros",
@@ -140,8 +140,8 @@ dependencies = [
 
 [[package]]
 name = "zplugin-macros"
-version = "0.3.1"
-source = "git+https://github.com/LIghtJUNction/zplugin.git#d05767d64eb55a769aa412147b04208f9042b035"
+version = "0.3.2"
+source = "git+https://github.com/LIghtJUNction/zplugin.git#0292ecb451e25d3069d0c16476eb98e0542a3f04"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -151,4 +151,4 @@ dependencies = [
 [[package]]
 name = "zsys"
 version = "0.1.2"
-source = "git+https://github.com/LIghtJUNction/zsys.git#5ccf7dc1388ae0a63f06a41486a0105ef82d8667"
+source = "git+https://github.com/LIghtJUNction/zsys.git#7448196148e5f6f3f34bcde4ab9047a154b47ec1"

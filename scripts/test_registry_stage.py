@@ -178,7 +178,11 @@ class RegistryStageTests(unittest.TestCase):
                                   cwd=self.root / "target/registry-stage"), self.developer)
         self.assertEqual(self.git("remote", cwd=self.root / "target/registry-stage"), "")
         self.assertFalse(proof["stage_refs_published"])
-        self.assertEqual([c[0][1] for c in self.commands], ["scripts/audit.py", "package", "metadata", "publish", "metadata"])
+        # Check owned package-directory metadata before each Cargo write, and
+        # recheck the same resolved path when hashing the resulting archives.
+        self.assertEqual([c[0][1] for c in self.commands],
+                         ["scripts/audit.py", "metadata", "package", "metadata",
+                          "metadata", "publish", "metadata"])
 
     def test_git_only_preflight_uses_all_six_committed_tuples(self):
         with patch.object(release, "api", side_effect=self.api), \
