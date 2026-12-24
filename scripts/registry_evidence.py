@@ -78,8 +78,10 @@ def run_candidate(tools, destination, commit):
     lock = gate.validate_registry_lock(lock_bytes, original_lock, identity, projection, allowlist)
     audit.validate_lock(manifest, lock, "registry")
     (staged / "Cargo.lock").write_bytes(lock_bytes)
+    # The Git-only release preflight consumes the committed source lock, not
+    # the projected registry checkout produced by the external tool.
+    release.registry_preflight(identity["version"], commit=commit)
     os.chdir(staged)
-    release.registry_preflight(identity["version"])
     for name, (flags, _) in audit.CASES.items():
         metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1", *flags], cwd=staged))
         print(name, audit.validate_metadata(metadata, manifest, lock, name, staged, "registry"), flush=True)

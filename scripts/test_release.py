@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -157,6 +158,39 @@ checksum = "preserved-plugin"
         self.assertFalse(emit.call_args.kwargs["resume"])
         preflight.assert_called_once_with("0.2.0", False)
 
+    def test_resume_preflight_uses_tag_manifest_and_lock_not_newer_head(self):
+        self.git("tag", "-a", "v0.1.0", "-m",
+                 f"{release.TAG_MARKER}\n\nVersion: 0.1.0\nRelease-Commit: {self.source}")
+        self.git("push", "-q", "origin", "refs/tags/v0.1.0")
+        for name in ("Cargo.toml", "Cargo.lock"):
+            path = Path(name)
+            path.write_text(path.read_text().replace("0.2.0", "9.9.9"))
+        self.git("add", "Cargo.toml", "Cargo.lock")
+        self.git("commit", "-qm", "advance dependency on main")
+        head = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "HEAD:main")
+        available = {"crates/zcall/0.2.0", "crates/zplugin/0.3.0"}
+
+        def registry(path):
+            return {"version": {"yanked": False}} if path in available else None
+
+        with patch.object(release, "api", side_effect=registry) as api, \
+                patch.object(release, "emit") as emit:
+            release.plan({"bump": "custom", "version": "0.1.0", "dry_run": True})
+        self.assertEqual({call.args[0] for call in api.call_args_list},
+                         available | {"crates/zharness"})
+        self.assertTrue(emit.call_args.kwargs["resume"])
+        self.assertEqual(emit.call_args.kwargs["candidate"], self.source)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("rev-parse", "v0.1.0^{commit}"), self.source)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/main").split()[0], head)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        commit, manifests, lock = release.registry_stage._committed(Path.cwd().resolve(), self.source)
+        self.assertEqual(commit, self.source)
+        self.assertIn('version = "=0.2.0"', manifests["Cargo.toml"])
+        self.assertIn('version = "0.2.0"', lock)
+        self.assertNotIn("9.9.9", lock)
+
     def test_higher_or_equivalent_version_tag_blocks_new_release_planning(self):
         for tag in ("v0.3.0", "v0.2.0+existing"):
             with self.subTest(tag=tag):
@@ -284,13 +318,18 @@ checksum = "preserved-plugin"
     @patch.object(release, "package_directory", return_value=Path("target/package"))
     def test_package_hashes_require_exact_clean_commit_and_registry_sources(self, _package_directory):
         commit = release.candidate("0.2.0", self.source)
+        release.registry_stage.prepare(Path.cwd(), lambda _: None, lambda *_: None)
         path = Path("target/package/zharness-0.2.0.crate")
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
 
         def archive(sha=commit, dirty=False, dependency='zcall = "=0.2.0"'):
             manifest = '[package]\nname = "zharness"\nversion = "0.2.0"\n[dependencies]\n' + dependency
+            stage = Path("target/registry-stage")
             files = {"Cargo.toml": manifest,
-                     ".cargo_vcs_info.json": json.dumps({"git": {"sha1": sha, "dirty": dirty}})}
+                     "Cargo.toml.orig": (stage / "Cargo.toml").read_text(),
+                     "Cargo.lock": (stage / "Cargo.lock").read_text(),
+                     ".cargo_vcs_info.json": json.dumps({"git": {"sha1": sha, "dirty": dirty},
+                                                        "path_in_vcs": ""})}
             with tarfile.open(path, "w:gz") as output:
                 for name, text in files.items():
                     data = text.encode()
@@ -312,7 +351,7 @@ class PackageRecoveryTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()
         previous = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
@@ -322,6 +361,20 @@ class PackageRecoveryTests(unittest.TestCase):
         self.dirty = ""
         self.target = self.root / "custom-build-output"
         self.archive = self.target / "package" / f"zharness-{self.version}.crate"
+        self.projection_commit = "c" * 40
+        self.projected_manifest = ('[package]\nname = "zharness"\nversion = "0.2.0"\n'
+                                   '[dependencies]\nzcall = "=0.4.0"\n')
+        self.projected_lock = ('version = 4\n[[package]]\nname = "zharness"\nversion = "0.2.0"\n'
+                               '[[package]]\nname = "zcall"\nversion = "0.4.0"\n'
+                               'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                               'checksum = "' + "d" * 64 + '"\n')
+        self.stage_proof = {"developer_commit": self.commit, "projection_commit": self.projection_commit,
+                            "projection_lock_sha256": hashlib.sha256(self.projected_lock.encode()).hexdigest(),
+                            "dependencies": [{"name": "zcall", "version": "0.4.0", "checksum": "d" * 64}]}
+        for method in ("load", "prepare"):
+            mock = patch.object(release.registry_stage, method, side_effect=self.projection)
+            mock.start()
+            self.addCleanup(mock.stop)
         self.blob = self.archive_bytes()
         self.rebuilt_blob = self.blob
         self.digest = hashlib.sha256(self.blob).hexdigest()
@@ -339,12 +392,22 @@ class PackageRecoveryTests(unittest.TestCase):
             setattr(self, attribute, replacement.start())
             self.addCleanup(replacement.stop)
 
+    def projection(self, root, *args):
+        self.assertEqual(Path(root).resolve(), self.root.resolve())
+        stage = self.root / "target/registry-stage"
+        stage.mkdir(parents=True, exist_ok=True)
+        (stage / "Cargo.toml").write_bytes(self.projected_manifest.encode("utf-8"))
+        (stage / "Cargo.lock").write_bytes(self.projected_lock.encode("utf-8"))
+        return self.stage_proof
+
     def archive_bytes(self, readme="verified package"):
-        manifest = ('[package]\nname = "zharness"\nversion = "0.2.0"\n'
-                    '[dependencies]\nzcall = "=0.4.0"\n')
+        manifest = self.projected_manifest
         files = {
             "Cargo.toml": manifest,
-            ".cargo_vcs_info.json": json.dumps({"git": {"sha1": self.commit, "dirty": False}}),
+            "Cargo.toml.orig": manifest,
+            "Cargo.lock": self.projected_lock,
+            ".cargo_vcs_info.json": json.dumps({"git": {"sha1": self.projection_commit, "dirty": False},
+                                               "path_in_vcs": ""}),
             "README.md": readme,
         }
         buffer = io.BytesIO()
@@ -364,6 +427,12 @@ class PackageRecoveryTests(unittest.TestCase):
         self.fail(f"unexpected git command: {args}")
 
     def command(self, *args, **kwargs):
+        if args[0] == "cargo":
+            self.assertEqual(kwargs.get("cwd"), self.root.resolve() / "target/registry-stage")
+            self.assertEqual(kwargs["env"]["CARGO_TARGET_DIR"], str(self.root.resolve() / "target"))
+        if args == (release.sys.executable, "scripts/audit.py", "--mode", "registry"):
+            self.assertEqual(kwargs["cwd"], self.root.resolve() / "target/registry-stage")
+            return None
         if args == ("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"):
             return json.dumps({"target_directory": str(self.target)})
         if args == ("cargo", "package", "--locked", "-p", "zharness", "--all-features"):
@@ -386,24 +455,50 @@ class PackageRecoveryTests(unittest.TestCase):
             self.archive.write_bytes(self.blob)
         elif self.archive.exists():
             self.archive.unlink()
-        data = {"zharness": {"path": str(self.archive), "sha256": self.digest}}
+        data = self.package_evidence()
         Path("target").mkdir(exist_ok=True)
         Path("target/release-packages.json").write_text(json.dumps(data))
         return data
+
+    def package_evidence(self):
+        return {"zharness": {"path": str(self.archive), "sha256": self.digest,
+                             "developer_commit": self.commit, "projection_commit": self.projection_commit,
+                             "projection_lock_sha256": self.stage_proof["projection_lock_sha256"],
+                             "archive_lock_sha256": hashlib.sha256(self.projected_lock.encode()).hexdigest()}}
 
     def test_archive_is_located_through_cargo_metadata(self):
         expected = self.evidence()
         self.assertEqual(release.package_hashes(self.version), expected)
         self.assertFalse(Path("target/package").exists())
         self.run.assert_called_once_with(
-            "cargo", "metadata", "--locked", "--format-version", "1", "--no-deps")
+            "cargo", "metadata", "--locked", "--format-version", "1", "--no-deps",
+            cwd=self.root.resolve() / "target/registry-stage",
+            env=release.registry_stage.environment(self.root))
 
     def test_packages_preserve_evidence_with_a_custom_target(self):
         self.assertFalse(Path("target").exists())
         release.packages(self.version)
-        expected = {"zharness": {"path": str(self.archive), "sha256": self.digest}}
+        expected = self.package_evidence()
         self.assertEqual(json.loads(Path("target/release-packages.json").read_text()), expected)
         self.assertFalse(Path("target/package").exists())
+
+    def test_packages_reject_symlink_before_cargo_writes(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        self.target.mkdir()
+        directory = self.target / "package"
+        for destination in (Path(outside.name), self.root, Path(outside.name) / "missing"):
+            with self.subTest(destination=destination):
+                directory.symlink_to(destination, target_is_directory=True)
+                try:
+                    self.run.reset_mock()
+                    with self.assertRaisesRegex(ValueError, "package directory must be an owned directory"):
+                        release.packages(self.version)
+                    self.assertFalse(any(call.args[:2] in (("cargo", "package"), ("cargo", "publish"))
+                                         for call in self.run.call_args_list))
+                    self.assertEqual(list(Path(outside.name).iterdir()), [])
+                finally:
+                    directory.unlink()
 
     def test_finish_rebuilds_only_when_the_verified_archive_is_missing(self):
         for present in (True, False):
@@ -462,11 +557,13 @@ class RegistryTests(unittest.TestCase):
         owner = {"users": [{"login": "LIghtJUNction"}]}
         manifest = '[dependencies]\nzcall = { version = "=0.2.0", default-features = false }\n'
         for result in (None, {"version": {"yanked": True}}):
-            with patch.object(Path, "read_text", return_value=manifest), \
+            with patch.object(release.registry_stage, "_committed",
+                          return_value=("a" * 40, {"Cargo.toml": manifest}, "version = 4\npackage = []\n")), \
                     patch.object(release, "api", side_effect=[package, owner, result]), \
                     self.subTest(result=result), self.assertRaisesRegex(ValueError, "missing or yanked"):
                 release.registry_preflight("0.4.0")
-        with patch.object(Path, "read_text", return_value=manifest), \
+        with patch.object(release.registry_stage, "_committed",
+                          return_value=("a" * 40, {"Cargo.toml": manifest}, "version = 4\npackage = []\n")), \
                 patch.object(release, "api", side_effect=[package, owner, {"version": {"yanked": False}}]) as api:
             release.registry_preflight("0.4.0")
             self.assertEqual(api.call_args.args, ("crates/zcall/0.2.0",))
@@ -477,9 +574,11 @@ class RegistryTests(unittest.TestCase):
         for value in ['"0.2"', '{ version = "0.2" }',
                       '{ version = "=0.2.0", path = "../zcall" }',
                       '{ version = "=0.2.0", git = "https://example.invalid/zcall" }']:
-            with patch.object(Path, "read_text", return_value='[dependencies]\nzcall = ' + value), \
+            with patch.object(release.registry_stage, "_committed",
+                              return_value=("a" * 40, {"Cargo.toml": '[dependencies]\nzcall = ' + value},
+                                            "version = 4\npackage = []\n")), \
                     patch.object(release, "api", side_effect=[package, owner]), \
-                    self.subTest(value=value), self.assertRaisesRegex(ValueError, "exact registry"):
+                    self.subTest(value=value), self.assertRaisesRegex(ValueError, "exact registry|Git-only"):
                 release.registry_preflight("0.4.0")
 
     def test_foreign_owner_or_repository_blocks_publication(self):
